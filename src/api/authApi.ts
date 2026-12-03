@@ -1,4 +1,4 @@
-import type { AuthResponse, LoginDto, RegisterDto, User } from '../types/painting';
+import type { AuthResponse, LoginDto, RegisterDto, User, UserRole } from '../types/painting';
 import { apiRequest } from './httpClient';
 import { localAdapter } from './localAdapter';
 import { API_ROUTES } from './routes';
@@ -12,11 +12,11 @@ export const authApi = {
     );
   },
 
-  login(dto: LoginDto): Promise<AuthResponse> {
-    return apiRequest<AuthResponse, LoginDto>(
+  login(dto: LoginDto, expectedRole?: UserRole): Promise<AuthResponse> {
+    return apiRequest<AuthResponse, LoginDto & { portalRole?: UserRole }>(
       API_ROUTES.auth.login,
-      { method: 'POST', body: dto },
-      () => localAdapter.login(dto),
+      { method: 'POST', body: { ...dto, portalRole: expectedRole } },
+      () => localAdapter.login(dto, expectedRole),
     );
   },
 
@@ -36,11 +36,11 @@ export const authApi = {
     );
   },
 
-  switchDemoAccount(userId: string): Promise<AuthResponse> {
+  loginPortalDemo(userId: string, expectedRole: UserRole): Promise<AuthResponse> {
     return apiRequest<AuthResponse>(
       API_ROUTES.auth.login,
-      { method: 'POST', body: { userId } },
-      () => localAdapter.switchDemoUser(userId),
+      { method: 'POST', body: { userId, portalRole: expectedRole } },
+      () => localAdapter.loginByDemoId(userId, expectedRole),
     );
   },
 };

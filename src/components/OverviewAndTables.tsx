@@ -1,6 +1,5 @@
 import { ArrowRight, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { API_BASE_URL, NESTJS_ENDPOINT_CATALOG } from '../api';
 import type { CustomerProfile, PaintingJob, User } from '../types/painting';
 import { JobStatusText, PaymentStatusText, formatDate, formatKsh } from './StatusText';
 
@@ -558,54 +557,6 @@ export function PaymentsLedgerView({
             </table>
           </div>
         )}
-      </div>
-    </div>
-  );
-}
-
-export function BackendRoutesReferenceView() {
-  return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
-          NestJS Backend API Routes
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          All UI actions invoke typed REST endpoints configured in <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">src/api/routes.ts</code> targeting base URL <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">{API_BASE_URL}</code>.
-        </p>
-      </div>
-
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-4">NestJS Module</th>
-                <th className="py-3 px-4">Method</th>
-                <th className="py-3 px-4">Endpoint Path</th>
-                <th className="py-3 px-4">Description</th>
-                <th className="py-3 px-4">Role Access</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 text-xs">
-              {NESTJS_ENDPOINT_CATALOG.map((ep) => (
-                <tr key={`${ep.method}-${ep.path}`} className="h-11 hover:bg-slate-50/70">
-                  <td className="py-2.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
-                    {ep.module}
-                  </td>
-                  <td className="py-2.5 px-4 font-mono font-semibold text-blue-700 whitespace-nowrap">
-                    {ep.method}
-                  </td>
-                  <td className="py-2.5 px-4 font-mono text-slate-800 whitespace-nowrap">
-                    {ep.path}
-                  </td>
-                  <td className="py-2.5 px-4 text-slate-600">{ep.description}</td>
-                  <td className="py-2.5 px-4 text-slate-500 whitespace-nowrap">{ep.roles}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </div>
     </div>
   );

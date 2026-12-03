@@ -20,6 +20,7 @@ import type {
   UpdateJobProgressDto,
   UploadJobPhotoDto,
   User,
+  UserRole,
 } from '../types/painting';
 
 const STORAGE_KEY = 'coatcraft_store_v1';
@@ -560,6 +561,43 @@ function computePaymentStatus(payments: PaymentRecord[], quotationTotal?: number
   return 'DEPOSIT_PAID';
 }
 
+function requireActiveUser(store: LocalStoreState, allowedRoles?: UserRole[]): User {
+  const user = store.users.find((u) => u.id === store.activeUserId);
+  if (!user) {
+    throw new Error('Authentication required. Please sign in to your portal.');
+  }
+  if (allowedRoles && !allowedRoles.includes(user.role)) {
+    throw new Error('403 Forbidden: Your account role cannot access this operation.');
+  }
+  return user;
+}
+
+/**
+ * Redacts operational fields that belong exclusively to other roles:
+ * - Painters cannot see quotations, payment records, or internal admin notes.
+ * - Clients cannot see internal admin notes or other clients' jobs.
+ */
+function sanitizeJobForRole(job: PaintingJob, user: User): PaintingJob {
+  if (user.role === 'ADMIN') {
+    return job;
+  }
+  if (user.role === 'CUSTOMER') {
+    return {
+      ...job,
+      adminDecisionNote: undefined,
+    };
+  }
+  // PAINTER: strip all commercial pricing, payments, and customer email
+  return {
+    ...job,
+    customerEmail: '',
+    adminDecisionNote: undefined,
+    quotation: undefined,
+    payments: [],
+    paymentStatus: 'UNPAID',
+  };
+}
+
 export function getStoredToken(): string | null {
   try {
     return localStorage.getItem(TOKEN_KEY);
@@ -604,11 +642,16 @@ export const localAdapter = {
     return { accessToken: token, user };
   },
 
-  login(dto: LoginDto): AuthResponse {
+  login(dto: LoginDto, expectedRole?: UserRole): AuthResponse {
     const store = loadStore();
     const user = store.users.find((u) => u.email.toLowerCase() === dto.email.trim().toLowerCase());
     if (!user) {
       throw new Error('Invalid email or password.');
+    }
+    if (expectedRole && user.role !== expectedRole) {
+      throw new Error(
+        `This account is registered as ${user.role.toLowerCase()}. Please use the ${user.role.toLowerCase()} login page.`,
+      );
     }
     store.activeUserId = user.id;
     saveStore(store);
@@ -617,10 +660,10 @@ export const localAdapter = {
     return { accessToken: token, user };
   },
 
-  switchDemoUser(userId: string): AuthResponse {
+  loginByDemoId(userId: string, expectedRole: UserRole): AuthResponse {
     const store = loadStore();
-    const user = store.users.find((u) => u.id === userId);
-    if (!user) throw new Error('User account not found.');
+    const user = store.users.find((u) => u.id === userId && u.role === expectedRole);
+    if (!user) throw new Error('Account not available for this portal.');
     store.activeUserId = user.id;
     saveStore(store);
     const token = `jwt_${user.id}_${Date.now()}`;
@@ -642,15 +685,20 @@ export const localAdapter = {
   },
 
   getUsers(): User[] {
-    return loadStore().users;
+    const store = loadStore();
+    requireActiveUser(store, ['ADMIN']);
+    return store.users;
   },
 
   getPainters(): User[] {
-    return loadStore().users.filter((u) => u.role === 'PAINTER');
+    const store = loadStore();
+    requireActiveUser(store, ['ADMIN']);
+    return store.users.filter((u) => u.role === 'PAINTER');
   },
 
   getCustomers(): CustomerProfile[] {
     const store = loadStore();
+    requireActiveUser(store, ['ADMIN']);
     return store.users
       .filter((u) => u.role === 'CUSTOMER')
       .map((u) => ({
@@ -666,20 +714,41 @@ export const localAdapter = {
   },
 
   getJobs(): PaintingJob[] {
-    return loadStore().jobs;
+    const store = loadStore();
+    const user = requireActiveUser(store);
+
+    if (user.role === 'ADMIN') {
+      return store.jobs;
+    }
+    if (user.role === 'CUSTOMER') {
+      return store.jobs
+        .filter((j) => j.customerId === user.id)
+        .map((j) => sanitizeJobForRole(j, user));
+    }
+    // PAINTER: only jobs assigned to this specific painter
+    return store.jobs
+      .filter((j) => j.assignments.some((a) => a.painterId === user.id))
+      .map((j) => sanitizeJobForRole(j, user));
   },
 
   getJobById(id: string): PaintingJob {
-    const job = loadStore().jobs.find((j) => j.id === id);
+    const store = loadStore();
+    const user = requireActiveUser(store);
+    const job = store.jobs.find((j) => j.id === id);
     if (!job) throw new Error('Painting job not found.');
-    return job;
+
+    if (user.role === 'CUSTOMER' && job.customerId !== user.id) {
+      throw new Error('403 Forbidden: You can only view your own painting jobs.');
+    }
+    if (user.role === 'PAINTER' && !job.assignments.some((a) => a.painterId === user.id)) {
+      throw new Error('403 Forbidden: This painting job is not assigned to you.');
+    }
+    return sanitizeJobForRole(job, user);
   },
 
   createJob(dto: CreatePaintingJobDto): PaintingJob {
     const store = loadStore();
-    const currentUser =
-      store.users.find((u) => u.id === store.activeUserId) ||
-      store.users.find((u) => u.role === 'CUSTOMER')!;
+    const currentUser = requireActiveUser(store, ['CUSTOMER']);
 
     const nextNum = 108 + store.jobs.length;
     const jobId = makeId('job');
@@ -721,11 +790,12 @@ export const localAdapter = {
 
     store.jobs.unshift(job);
     saveStore(store);
-    return job;
+    return sanitizeJobForRole(job, currentUser);
   },
 
   adminDecision(jobId: string, dto: AdminJobDecisionDto): PaintingJob {
     const store = loadStore();
+    requireActiveUser(store, ['ADMIN']);
     const job = store.jobs.find((j) => j.id === jobId);
     if (!job) throw new Error('Painting job not found.');
 
@@ -743,12 +813,9 @@ export const localAdapter = {
 
   submitSiteAssessment(jobId: string, dto: SiteAssessmentDto): PaintingJob {
     const store = loadStore();
+    const currentUser = requireActiveUser(store, ['ADMIN', 'PAINTER']);
     const job = store.jobs.find((j) => j.id === jobId);
     if (!job) throw new Error('Painting job not found.');
-
-    const currentUser =
-      store.users.find((u) => u.id === store.activeUserId) ||
-      store.users.find((u) => u.role === 'ADMIN')!;
 
     job.siteAssessment = {
       id: makeId('ass'),
@@ -771,11 +838,12 @@ export const localAdapter = {
     job.status = 'ASSESSED';
     job.updatedAt = new Date().toISOString();
     saveStore(store);
-    return job;
+    return sanitizeJobForRole(job, currentUser);
   },
 
   createQuotation(dto: CreateQuotationDto): Quotation {
     const store = loadStore();
+    requireActiveUser(store, ['ADMIN']);
     const job = store.jobs.find((j) => j.id === dto.jobId);
     if (!job) throw new Error('Painting job not found.');
 
@@ -822,25 +890,26 @@ export const localAdapter = {
 
   respondToQuotation(quotationId: string, accept: boolean): PaintingJob {
     const store = loadStore();
+    const user = requireActiveUser(store, ['CUSTOMER']);
     const job = store.jobs.find((j) => j.quotation?.id === quotationId);
     if (!job || !job.quotation) throw new Error('Quotation not found.');
+    if (job.customerId !== user.id) {
+      throw new Error('403 Forbidden: You can only respond to your own quotations.');
+    }
 
     job.quotation.status = accept ? 'ACCEPTED' : 'REJECTED';
     job.quotation.respondedAt = new Date().toISOString();
     job.status = accept ? 'ACTIVE' : 'CANCELLED';
     job.updatedAt = new Date().toISOString();
     saveStore(store);
-    return job;
+    return sanitizeJobForRole(job, user);
   },
 
   assignPainters(dto: AssignPaintersDto): PainterAssignment[] {
     const store = loadStore();
+    const admin = requireActiveUser(store, ['ADMIN']);
     const job = store.jobs.find((j) => j.id === dto.jobId);
     if (!job) throw new Error('Painting job not found.');
-
-    const admin =
-      store.users.find((u) => u.id === store.activeUserId) ||
-      store.users.find((u) => u.role === 'ADMIN')!;
 
     const selectedPainters = store.users.filter(
       (u) => u.role === 'PAINTER' && dto.painterIds.includes(u.id),
@@ -881,8 +950,12 @@ export const localAdapter = {
 
   updateJobProgress(jobId: string, dto: UpdateJobProgressDto): PaintingJob {
     const store = loadStore();
+    const user = requireActiveUser(store, ['PAINTER']);
     const job = store.jobs.find((j) => j.id === jobId);
     if (!job) throw new Error('Painting job not found.');
+    if (!job.assignments.some((a) => a.painterId === user.id)) {
+      throw new Error('403 Forbidden: You are not assigned to this job.');
+    }
 
     job.status = dto.status;
     job.completionPercentage = dto.status === 'COMPLETED' ? 100 : dto.completionPercentage;
@@ -891,22 +964,32 @@ export const localAdapter = {
     }
     job.updatedAt = new Date().toISOString();
     saveStore(store);
-    return job;
+    return sanitizeJobForRole(job, user);
   },
 
   uploadPhoto(jobId: string, dto: UploadJobPhotoDto): JobPhoto {
     const store = loadStore();
+    const currentUser = requireActiveUser(store, ['PAINTER', 'CUSTOMER']);
     const job = store.jobs.find((j) => j.id === jobId);
     if (!job) throw new Error('Painting job not found.');
 
-    const currentUser = store.users.find((u) => u.id === store.activeUserId);
+    if (currentUser.role === 'CUSTOMER' && job.customerId !== currentUser.id) {
+      throw new Error('403 Forbidden: Cannot upload photos to another customer job.');
+    }
+    if (
+      currentUser.role === 'PAINTER' &&
+      !job.assignments.some((a) => a.painterId === currentUser.id)
+    ) {
+      throw new Error('403 Forbidden: You are not assigned to this job.');
+    }
+
     const photo: JobPhoto = {
       id: makeId('pho'),
       jobId,
       stage: dto.stage,
       url: dto.url,
       caption: dto.caption,
-      uploadedBy: currentUser?.name || 'Crew Member',
+      uploadedBy: currentUser.name,
       uploadedAt: new Date().toISOString(),
     };
     job.photos.push(photo);
@@ -917,8 +1000,12 @@ export const localAdapter = {
 
   recordPayment(dto: RecordPaymentDto): PaymentRecord {
     const store = loadStore();
+    const user = requireActiveUser(store, ['CUSTOMER', 'ADMIN']);
     const job = store.jobs.find((j) => j.id === dto.jobId);
     if (!job) throw new Error('Painting job not found.');
+    if (user.role === 'CUSTOMER' && job.customerId !== user.id) {
+      throw new Error('403 Forbidden: Cannot pay for another customer job.');
+    }
 
     const payment: PaymentRecord = {
       id: makeId('pay'),
@@ -943,6 +1030,7 @@ export const localAdapter = {
 
   verifyCompletion(jobId: string): PaintingJob {
     const store = loadStore();
+    requireActiveUser(store, ['ADMIN']);
     const job = store.jobs.find((j) => j.id === jobId);
     if (!job) throw new Error('Painting job not found.');
 
@@ -955,8 +1043,12 @@ export const localAdapter = {
 
   createReview(dto: CreateReviewDto): JobReview {
     const store = loadStore();
+    const user = requireActiveUser(store, ['CUSTOMER']);
     const job = store.jobs.find((j) => j.id === dto.jobId);
     if (!job) throw new Error('Painting job not found.');
+    if (job.customerId !== user.id) {
+      throw new Error('403 Forbidden: You can only review your own painting jobs.');
+    }
 
     const review: JobReview = {
       id: makeId('rev'),

@@ -1,50 +1,31 @@
-import { useCallback, useEffect, useState } from 'react';
-import { authApi, customersApi, localAdapter, paintingJobsApi, usersApi } from './api';
-import { AuthPortal } from './components/AuthPortal';
-import { JobDetailWorkspace } from './components/JobDetailWorkspace';
-import {
-  BackendRoutesReferenceView,
-  JobsDirectoryView,
-  OverviewView,
-  PaintersAndCustomersView,
-  PaymentsLedgerView,
-} from './components/OverviewAndTables';
-import { PaintingRequestForm } from './components/PaintingRequestForm';
-import { SidebarLayout, type WorkspaceTab } from './components/SidebarLayout';
-import type { CustomerProfile, PaintingJob, User, UserRole } from './types/painting';
+import { ShieldAlert } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { authApi } from './api';
+import { AdminPortal } from './pages/admin/AdminPortal';
+import { ClientPortal } from './pages/client/ClientPortal';
+import { LandingPage } from './pages/LandingPage';
+import { PainterPortal } from './pages/painter/PainterPortal';
+import { PortalLoginPage } from './pages/PortalLoginPage';
+import { navigate, usePathname } from './router';
+import type { User, UserRole } from './types/painting';
 
-const ROLE_DEMO_IDS: Record<UserRole, string> = {
-  CUSTOMER: 'usr_cust_1',
-  ADMIN: 'usr_admin_1',
-  PAINTER: 'usr_paint_1',
+const ROLE_HOME: Record<UserRole, string> = {
+  CUSTOMER: '/client',
+  ADMIN: '/admin',
+  PAINTER: '/painter',
 };
 
+function getRequiredRoleForPath(pathname: string): UserRole | null {
+  if (pathname === '/client' || pathname.startsWith('/client/')) return 'CUSTOMER';
+  if (pathname === '/admin' || pathname.startsWith('/admin/')) return 'ADMIN';
+  if (pathname === '/painter' || pathname.startsWith('/painter/')) return 'PAINTER';
+  return null;
+}
+
 export default function App() {
+  const pathname = usePathname();
   const [user, setUser] = useState<User | null>(null);
   const [initializing, setInitializing] = useState(true);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('overview');
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-
-  const [jobs, setJobs] = useState<PaintingJob[]>([]);
-  const [painters, setPainters] = useState<User[]>([]);
-  const [customers, setCustomers] = useState<CustomerProfile[]>([]);
-  const [loadingData, setLoadingData] = useState(false);
-
-  const refreshWorkspaceData = useCallback(async () => {
-    setLoadingData(true);
-    try {
-      const [jobList, painterList, customerList] = await Promise.all([
-        paintingJobsApi.list(),
-        usersApi.listPainters(),
-        customersApi.listAll(),
-      ]);
-      setJobs(jobList);
-      setPainters(painterList);
-      setCustomers(customerList);
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -53,7 +34,6 @@ export default function App() {
         const profile = await authApi.getProfile();
         if (mounted && profile) {
           setUser(profile);
-          await refreshWorkspaceData();
         }
       } finally {
         if (mounted) setInitializing(false);
@@ -63,139 +43,106 @@ export default function App() {
     return () => {
       mounted = false;
     };
-  }, [refreshWorkspaceData]);
-
-  async function handleAuthenticated(loggedInUser: User) {
-    setUser(loggedInUser);
-    setSelectedJobId(null);
-    setActiveTab('overview');
-    await refreshWorkspaceData();
-  }
-
-  async function handleSwitchRole(role: UserRole) {
-    const res = await authApi.switchDemoAccount(ROLE_DEMO_IDS[role]);
-    setUser(res.user);
-    setActiveTab('overview');
-    setSelectedJobId(null);
-    await refreshWorkspaceData();
-  }
-
-  async function handleResetDemo() {
-    localAdapter.resetDemoData();
-    const res = await authApi.switchDemoAccount(user?.id && ROLE_DEMO_IDS[user.role] ? ROLE_DEMO_IDS[user.role] : 'usr_cust_1');
-    setUser(res.user);
-    setSelectedJobId(null);
-    setActiveTab('overview');
-    await refreshWorkspaceData();
-  }
+  }, []);
 
   async function handleLogout() {
     await authApi.logout();
     setUser(null);
-    setSelectedJobId(null);
-    setActiveTab('overview');
+    navigate('/');
   }
 
   if (initializing) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-500">
-        Loading workspace...
+        Loading portal...
       </div>
     );
   }
 
-  if (!user) {
-    return <AuthPortal onAuthenticated={handleAuthenticated} />;
+  const requiredRole = getRequiredRoleForPath(pathname);
+
+  // Public Home
+  if (pathname === '/' || !requiredRole) {
+    if (user && pathname === '/') {
+      const target = ROLE_HOME[user.role];
+      navigate(target, true);
+      return null;
+    }
+    return <LandingPage />;
   }
 
-  const selectedJob = selectedJobId ? jobs.find((j) => j.id === selectedJobId) || null : null;
+  // Unauthenticated access to any portal route -> show that portal's dedicated login/register page
+  if (!user) {
+    const initialMode = pathname === '/client/register' ? 'register' : 'login';
+    return (
+      <PortalLoginPage
+        portalRole={requiredRole}
+        initialMode={initialMode}
+        onAuthenticated={(loggedInUser) => {
+          setUser(loggedInUser);
+        }}
+      />
+    );
+  }
 
-  const breadcrumb = selectedJob
-    ? `Workspace / Painting Jobs / ${selectedJob.jobCode}`
-    : activeTab === 'overview'
-      ? 'Workspace / Overview'
-      : activeTab === 'jobs'
-        ? 'Workspace / Painting Jobs'
-        : activeTab === 'new-request'
-          ? 'Workspace / Request Painting Service'
-          : activeTab === 'painters'
-            ? 'Workspace / Painters & Customers'
-            : activeTab === 'payments'
-              ? 'Workspace / Payments Ledger'
-              : 'Workspace / Backend API Routes';
+  // Strict Cross-Role Route Guard: block access to any other role's portal
+  if (user.role !== requiredRole) {
+    const ownPortal = ROLE_HOME[user.role];
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-6 sm:p-8 text-center">
+          <div className="mx-auto h-11 w-11 rounded-full bg-red-50 border border-red-200 flex items-center justify-center text-red-700">
+            <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <h1 className="mt-4 font-display text-lg font-bold text-slate-900">
+            Portal Access Restricted
+          </h1>
+          <p className="mt-2 text-xs text-slate-600 leading-relaxed">
+            Your current session belongs to the{' '}
+            <strong className="text-slate-900">
+              {user.role === 'CUSTOMER' ? 'Client' : user.role === 'ADMIN' ? 'Admin' : 'Painter'}
+            </strong>{' '}
+            portal. Operations in other portals are isolated and cannot be viewed from this account.
+          </p>
+          <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+            <button
+              type="button"
+              onClick={() => navigate(ownPortal, true)}
+              className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              Return to My Portal
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
-  return (
-    <SidebarLayout
-      user={user}
-      activeTab={activeTab}
-      breadcrumb={breadcrumb}
-      onSelectTab={(tab) => {
-        setActiveTab(tab);
-        setSelectedJobId(null);
-      }}
-      onSwitchRoleUser={handleSwitchRole}
-      onResetDemo={handleResetDemo}
-      onLogout={handleLogout}
-      primaryAction={
-        user.role === 'CUSTOMER' && activeTab !== 'new-request'
-          ? {
-              label: 'New Painting Request',
-              onClick: () => {
-                setSelectedJobId(null);
-                setActiveTab('new-request');
-              },
-            }
-          : undefined
-      }
-    >
-      {selectedJob ? (
-        <JobDetailWorkspace
-          job={selectedJob}
-          currentUser={user}
-          painters={painters}
-          onBack={() => {
-            setSelectedJobId(null);
-            setActiveTab('jobs');
-          }}
-          onJobUpdated={refreshWorkspaceData}
-        />
-      ) : activeTab === 'overview' ? (
-        <OverviewView
-          user={user}
-          jobs={jobs}
-          painters={painters}
-          onOpenJob={(id) => setSelectedJobId(id)}
-          onRequestService={() => setActiveTab('new-request')}
-        />
-      ) : activeTab === 'jobs' ? (
-        <JobsDirectoryView
-          user={user}
-          jobs={jobs}
-          loading={loadingData}
-          onOpenJob={(id) => setSelectedJobId(id)}
-          onRequestService={() => setActiveTab('new-request')}
-        />
-      ) : activeTab === 'new-request' ? (
-        <PaintingRequestForm
-          defaultLocation={user.location}
-          onCreated={async (created) => {
-            await refreshWorkspaceData();
-            setActiveTab('jobs');
-            setSelectedJobId(created.id);
-          }}
-          onCancel={() => setActiveTab('overview')}
-        />
-      ) : activeTab === 'painters' ? (
-        <PaintersAndCustomersView painters={painters} customers={customers} jobs={jobs} />
-      ) : activeTab === 'payments' ? (
-        <PaymentsLedgerView
-          user={user}
-          jobs={jobs}
-          onOpenJob={(id) => setSelectedJobId(id)}
-        />
-      ) : (
-        <BackendRoutesReferenceView />
-      )}
-    </SidebarLayout>
-  );
+  // If authenticated user hits /login or /register for their own portal, route into portal home
+  if (
+    pathname === '/client/login' ||
+    pathname === '/client/register' ||
+    pathname === '/admin/login' ||
+    pathname === '/painter/login'
+  ) {
+    navigate(ROLE_HOME[user.role], true);
+    return null;
+  }
+
+  if (user.role === 'CUSTOMER') {
+    return <ClientPortal user={user} pathname={pathname} onLogout={handleLogout} />;
+  }
+
+  if (user.role === 'ADMIN') {
+    return <AdminPortal user={user} pathname={pathname} onLogout={handleLogout} />;
+  }
+
+  return <PainterPortal user={user} pathname={pathname} onLogout={handleLogout} />;
 }

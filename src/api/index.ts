@@ -6,5 +6,5 @@ export { quotationsApi } from './quotationsApi';
 export { painterAssignmentApi } from './painterAssignmentApi';
 export { paymentsApi } from './paymentsApi';
 export { reviewsApi } from './reviewsApi';
-export { API_BASE_URL, API_ROUTES, NESTJS_ENDPOINT_CATALOG } from './routes';
+export { API_BASE_URL, API_ROUTES } from './routes';
 export { localAdapter } from './localAdapter';
